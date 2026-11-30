@@ -69,7 +69,7 @@ If no concrete method is given, the tool tries NCPO before polynomial interpreta
 
 ## hrstk-conf
 
-* orthogonalityof DPRSs (`-c ortho`)
+* orthogonality of DPRSs (`-c ortho`)
 * [development closedness](https://doi.org/10.1016/S0304-3975(96)00173-9) of PRSs (`-c dc`)
 * local confluence by joinability of critical pairs) for DPRSs (`-c lc`)
 * Knuth & Bendix' criterion (local confluence + termination) for DPRSs (`-c kb`)
