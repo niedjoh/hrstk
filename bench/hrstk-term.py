@@ -3,16 +3,16 @@ import benchexec.result as result
 
 class Tool(benchexec.tools.template.BaseTool2):
     """
-    Tool info for hrstk.
+    Tool info for hrstk-term.
     """
 
-    REQUIRED_PATHS = ["hrstk"]
+    REQUIRED_PATHS = ["hrstk-term"]
 
     def executable(self, tool_locator):
-        return tool_locator.find_executable("hrstk")
+        return tool_locator.find_executable("hrstk-term")
 
     def name(self):
-        return "hrstk"
+        return "hrstk-term"
 
     def determine_result(self, run):
         if not run.output:
