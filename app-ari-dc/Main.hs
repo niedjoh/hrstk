@@ -5,6 +5,7 @@ module Main where
 
 import Control.Applicative (some)
 import Data.Char (toLower)
+import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text.IO as TIO
 import Options.Applicative
@@ -72,7 +73,7 @@ processInputs fs is =
                                                     , sorts = ss
                                                     , funTypMap = fTyM
                                                     , typSkeletonFunsMap = toTypSkeletonFunsMap fTyM
-                                                    , equations = map canonicalFVrename es
+                                                    , equations = nub . map canonicalFVrename $ es
                                                     }) <$>
      processInput f i HES False False False (parseProblem scARI (ARI.parser))
     )

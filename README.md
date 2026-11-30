@@ -96,7 +96,15 @@ and `-d` to restrict to deterministic higher-order patterns.
 
 ## hrstk-ari-dc
 
-Duplicate checker for `.ari` files.
+Duplicate checker for higher-order `.ari` files
+(`(format higher-order)` or `(format HRS)`). Extends the
+[official](https://www.jaist.ac.jp/~hirokawa/software/duplicate-checker/)
+duplicate checker for TRSs in ARI-COPS by dealing with sorts, i.e., we only
+produce SMT constraints if the problems have the same number of
+sorts and the same distribution of function symbols with respect
+to their type skeleton. Function symbols are only considered equal
+modulo renaming when their types are also equal modulo the renaming
+of sorts. Fingerprinting is not implemented.
 
 ## hrstk-wb-transform
 
