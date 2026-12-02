@@ -25,7 +25,7 @@ import Options.Applicative
       helper,
       Parser,
       ParserInfo )
-import Prettyprinter (Doc,pretty,hardline,vsep)
+import Prettyprinter (Doc,pretty,hardline,vsep,emptyDoc)
 import Prettyprinter.Render.Text (hPutDoc)
 import System.Directory (doesDirectoryExist,listDirectory,createDirectoryIfMissing)
 import System.FilePath ( (</>)
@@ -41,11 +41,10 @@ import Utils.Parse (parseProblem, scARI)
 import Utils.Pretty (prettyText)
 import qualified ARI.Parse as ARI
 
-import Term.Type (Term)
 import Term.Ops (isEPAT,isPattern)
 import Equation.Type (ES,Equation(..))
 import ARI.Pretty (prettyARIsystem)
-import WellBehaved
+import WellBehaved (etaReduceNonFVAnchorsAtRoot)
 
 data Args = Args
   { inputFile :: FilePath
@@ -78,34 +77,20 @@ transform file outPath prsBool = do
   let ariParser = parseProblem scARI ARI.parser
   case processInput file input HRS False False False ariParser of
       Left errorMsg -> 
-        return $ "--- PARSE ERROR ---" <> hardline <> pretty errorMsg        
-      Right (_, _, _, _, _, axioms, _) -> do
-        let lhss = map lhs axioms
-        if not (all isEPAT lhss)
-          then do
-            return "The given HRS is not an EPRS"
-          else if prsBool && not (all isPattern lhss) then
-            return "The given HRS is not a PRS (skipped because of --prs-only)"
-            else do
-            let results = map checkWellBehavedness lhss
-            if and results 
-              then do
-                createDirectoryIfMissing True (takeDirectory outPath)
-                saveToAriFile outPath axioms metadata
-                return "All the rules are already well-behaved"
-              else do
-                let o1 = "Not all rules are well-behaved. Trying transformation."
-                let result = map etaReduceAnchorsAtRoot lhss
-                let isWellBehaved = all checkWellBehavedness result
-                case isWellBehaved of
-                  False -> do
-                    let o2 = "The rules could not be transformed"
-                    return $ o1 <> hardline <> o2
-                  _ -> do 
-                    let o2 = "The rules were successfully transformed"
-                    createDirectoryIfMissing True (takeDirectory outPath)
-                    saveToAriFile outPath (changeLHSs axioms result) metadata
-                    return $ o1 <> hardline <> o2
+        return $ "--- PARSE ERROR ---" <> hardline <> pretty errorMsg
+      Right (_,_,_,_,_,stmrs,_)
+        |  not (all isEPAT (map lhs stmrs)) ->
+             return "The given system is not an EPRS"
+        |  prsBool && not (all isPattern (map lhs stmrs)) ->
+             return "The given system is not a PRS (skipped because of --prs-only)"
+        | otherwise -> do
+            createDirectoryIfMissing True (takeDirectory outPath)
+            saveToAriFile outPath (map f stmrs) metadata
+            return emptyDoc
+        where
+          f e = e{ lhs = etaReduceNonFVAnchorsAtRoot (lhs e)
+                 , rhs = etaReduceNonFVAnchorsAtRoot (rhs e)
+                 }
 
 getAriFiles :: FilePath -> IO [FilePath]
 getAriFiles path = do
@@ -121,9 +106,7 @@ splitAriFile :: [String] -> ([String], [String])
 splitAriFile fileLines = partition isRuleLine fileLines
   where isRuleLine l = "(rule" `isPrefixOf` l
   
-changeLHSs :: ES -> [Term] -> ES
-changeLHSs (axiom:xs) (l:ls) = axiom{lhs = l} : changeLHSs xs ls
-changeLHSs _ _ = []
+
 
 saveToAriFile :: FilePath -> ES -> [String] -> IO ()
 saveToAriFile filename equations metadata = TIO.writeFile filename textOutput where
