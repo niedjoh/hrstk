@@ -9,7 +9,7 @@ import Utils.Type (Id(..),Var(..))
 import Typ.Type (Typ(..))
 import Term.Type (Term(..),Head(..))
 import Term.Ops (mkTerm)
-import WellBehaved (etaReduceNonFVAnchorsAtRoot)
+import WellBehaved (isEtaReducible,etaReduceNonFVAnchorsAtRoot)
 
 import qualified Predefined.Typ as Typ 
 import qualified Predefined.DB as DB
@@ -38,6 +38,14 @@ app t args = t { sp = args }
 -- Wraps a term in 'n' lambdas
 lam :: Int -> Term -> Term
 lam n t = t { nlams = n }
+
+spec_isEtaReducible :: Spec
+spec_isEtaReducible = do
+  let t = lam 2 (app (db 2) [ lam 1 (app (db 2) [db 0]), db 0 ])
+  describe "isEtaReducible" $ do
+    it "can handle multiple lambdas" $ do
+      isEtaReducible t `shouldBe` True
+  
 
 spec_etaReduceNonFVAnchorsAtRoot :: Spec
 spec_etaReduceNonFVAnchorsAtRoot = do
@@ -70,6 +78,8 @@ spec_etaReduceNonFVAnchorsAtRoot = do
       t8 = app (func "f") [app (fv "F") [lam 1 (app (func "g") [lam 1 (db 0)])]]
       t9 = app (func "f") [app (fv "F") [lam 1 (app (func "h") [lam 1 (app (func "k") [db 0]), db 0])]]
       t9' = app (func "f") [app (fv "F") [app (func "h") [lam 1 (app (func "k") [db 0])]]]
+      t10 = lam 1  $ app (fv "F") [ lam 2 (app (db 2) [ lam 1 (app (db 2) [db 0]), db 0 ]) ]
+      t10' = lam 1 $ app (fv "F") [db 0]
   describe "etaReduceAnchorsAtRoot " $ do
     it "well-behaved term #1 stays the same" $ do
       etaReduceNonFVAnchorsAtRoot t1 `shouldBe` t1
@@ -89,8 +99,11 @@ spec_etaReduceNonFVAnchorsAtRoot = do
       etaReduceNonFVAnchorsAtRoot  t8 `shouldBe` t8
     it "keeps lambdas under function symbols" $ do
       etaReduceNonFVAnchorsAtRoot  t9 `shouldBe` t9'
+    it "can handle multiple lambdas" $ do
+      etaReduceNonFVAnchorsAtRoot t10 `shouldBe` t10'
 
 wbSpecs :: Spec
 wbSpecs = describe "WellBehaved" $ do
+    spec_isEtaReducible
     spec_etaReduceNonFVAnchorsAtRoot
 

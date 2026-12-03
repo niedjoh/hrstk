@@ -1,4 +1,4 @@
-module WellBehaved (etaReduceNonFVAnchorsAtRoot) where
+module WellBehaved (isEtaReducible,etaReduceNonFVAnchorsAtRoot) where
 
 import Term.Type (Term(..),Head(..))
 import Term.Ops (shiftDB, containsDBrel)
@@ -29,9 +29,9 @@ isEtaReducible :: Term -> Bool
 isEtaReducible Term{nlams = 0} = False
 isEtaReducible Term{hd = DB 0} = False
 isEtaReducible (Term {sp = []}) = False
-isEtaReducible s@(Term{nlams = n})
+isEtaReducible s
  | not (isBareDB0 (last . sp $ s)) = False
- | otherwise = not $ containsDBrel (==) (n-1) s{nlams = 0, sp = init (sp s)}
+ | otherwise = not $ containsDBrel (==) 0 s{nlams = 0, sp = init (sp s)}
 
 isBareDB0 :: Term -> Bool
 isBareDB0 Term{nlams = 0, hd = DB 0, sp = []} = True
@@ -40,4 +40,4 @@ isBareDB0 _ = False
 -- | Removes the innermost lambda and the last argument:
 --   Precondition: xn occurs nowhere else (checked by isEtaReducible).
 dropInnermostLambda :: Term -> Term
-dropInnermostLambda t = (shiftDB (-1) t {nlams = 0, sp = init (sp t)}){nlams = nlams t - 1}
+dropInnermostLambda t = (shiftDB (-1) t{nlams = 0, sp = init (sp t)}){nlams = nlams t - 1}
