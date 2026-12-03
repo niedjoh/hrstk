@@ -2,7 +2,7 @@
 
 module Main where
 
-import Control.Monad (forM_)
+import Control.Monad (when,forM_)
 import Data.List (isPrefixOf,partition)
 import qualified Data.Text.IO as TIO
 
@@ -61,11 +61,12 @@ main = do
     files <- getAriFiles inFile
     isDir <- doesDirectoryExist inFile
     withLogHandle (logFile args) $ \h -> do
-        hPutStrLn h $ "scanning directory " ++ inFile
-        hPutStrLn h $ "found " ++ show (length files) ++ " .ari files"
-        hPutStrLn h $ "starting batch job ...\n"
+        when isDir $ do
+          hPutStrLn h $ "scanning directory " ++ inFile
+          hPutStrLn h $ "found " ++ show (length files) ++ " .ari files"
+          hPutStrLn h $ "starting batch job ...\n"
         forM_ files (processAriFile h inFile args isDir)
-        hPutStrLn h "\nbatch job complete"
+        when isDir . hPutStrLn h $ "\nbatch job complete"
 
 transform :: FilePath -> FilePath -> Bool -> IO (Doc ann)
 transform file outPath prsBool = do
@@ -114,15 +115,15 @@ saveToAriFile filename equations metadata = TIO.writeFile filename textOutput wh
 computePath :: FilePath -> FilePath -> Args -> Bool -> FilePath
 computePath target file args isDir =
   case (outDir args, outName args) of
-    (Nothing, Nothing)   -> start </> "output" </> end </> relFile
-    (Just dir, Nothing)   -> dir </> end </> relFile
-    (Nothing, Just name) | isDir     -> start </> name </> end </> relFile
-                         | otherwise -> start </> name
-    (Just dir, Just name) | isDir     -> dir </> name </> end </> relFile
+    (Nothing, Nothing)   -> prefix </> "out" </> relFile
+    (Just dir, Nothing)   -> dir </> relFile
+    (Nothing, Just name) | isDir     -> prefix </> name </> relFile
+                         | otherwise -> prefix </> name
+    (Just dir, Just name) | isDir     -> dir </> name </> relFile
                           | otherwise -> dir </> name
   where
     baseDir     = if isDir then target else takeDirectory target
-    (start, end) = splitFileName (dropTrailingPathSeparator baseDir)
+    (prefix, _) = splitFileName (dropTrailingPathSeparator baseDir)
     relFile     = makeRelative baseDir file
 
 processAriFile :: Handle -> FilePath -> Args -> Bool -> FilePath -> IO ()
@@ -146,9 +147,9 @@ argsParser :: Parser Args
 argsParser = Args
   <$> argument str (metavar "FILE|DIR")
   <*> optional (strOption (long "name"    <> short 'n' <> metavar "NAME"
-                           <> help "default: output"))
+                           <> help "default: out"))
   <*> optional (strOption (long "out-dir" <> short 'o' <> metavar "DIR"
-                           <> help "default: current directory"))
+                           <> help "default: ."))
   <*> optional (strOption (long "log"     <> short 'l' <> metavar "FILE"
                            <> help "write the log to FILE instead of stdout"))
   <*> switch (long "prs-only" <> help "only transform PRSs")
