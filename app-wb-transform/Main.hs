@@ -25,7 +25,7 @@ import Options.Applicative
       helper,
       Parser,
       ParserInfo )
-import Prettyprinter (Doc,pretty,hardline,vsep,emptyDoc)
+import Prettyprinter (Doc,pretty,line,vsep,emptyDoc,indent)
 import Prettyprinter.Render.Text (hPutDoc)
 import System.Directory (doesDirectoryExist,listDirectory,createDirectoryIfMissing)
 import System.FilePath ( (</>)
@@ -58,16 +58,14 @@ main :: IO ()
 main = do
     args <- execParser opts
     let inFile = inputFile args
-    putStrLn $ "Scanning directory: " ++ inFile
     files <- getAriFiles inFile
     isDir <- doesDirectoryExist inFile
-    putStrLn $ "Found " ++ show (length files) ++ " .ari files. Starting batch job..."
-    withLogHandle (logFile args) $ \h -> do    
-        hPutStrLn h $ "--- Starting Batch Job for " ++ inFile ++ " ---"
-        hPutStrLn h $ "Found " ++ show (length files) ++ " files."
+    withLogHandle (logFile args) $ \h -> do
+        hPutStrLn h $ "scanning directory " ++ inFile
+        hPutStrLn h $ "found " ++ show (length files) ++ " .ari files"
+        hPutStrLn h $ "starting batch job ...\n"
         forM_ files (processAriFile h inFile args isDir)
-        hPutStrLn h "--- Batch Job Complete ---"
-    putStrLn "Batch processing complete! Check batch_results.log for details."
+        hPutStrLn h "\nbatch job complete"
 
 transform :: FilePath -> FilePath -> Bool -> IO (Doc ann)
 transform file outPath prsBool = do
@@ -75,14 +73,15 @@ transform file outPath prsBool = do
   rawLines <- lines <$> readFile file
   let (_,metadata) = splitAriFile rawLines
   let ariParser = parseProblem scARI ARI.parser
+  let il = 4
   case processInput file input HRS False False False ariParser of
       Left errorMsg -> 
-        return $ "--- PARSE ERROR ---" <> hardline <> pretty errorMsg
+        return $ indent il ("ERROR" <> line <> pretty errorMsg)
       Right (_,_,_,_,_,stmrs,_)
         |  not (all isEPAT (map lhs stmrs)) ->
-             return "The given system is not an EPRS"
+             return . indent il $ "ERROR" <> line <> "The given system is not an EPRS" <> line
         |  prsBool && not (all isPattern (map lhs stmrs)) ->
-             return "The given system is not a PRS (skipped because of --prs-only)"
+             return . indent il $ "The given system is not a PRS (skipped because of --prs-only)" <> line
         | otherwise -> do
             createDirectoryIfMissing True (takeDirectory outPath)
             saveToAriFile outPath (map f stmrs) metadata
@@ -105,14 +104,12 @@ getAriFiles path = do
 splitAriFile :: [String] -> ([String], [String])
 splitAriFile fileLines = partition isRuleLine fileLines
   where isRuleLine l = "(rule" `isPrefixOf` l
-  
-
 
 saveToAriFile :: FilePath -> ES -> [String] -> IO ()
 saveToAriFile filename equations metadata = TIO.writeFile filename textOutput where
   metadataDoc = vsep (map pretty metadata)
   eqDoc = prettyARIsystem equations
-  textOutput = prettyText (metadataDoc <> hardline <> eqDoc)
+  textOutput = prettyText (metadataDoc <> line <> eqDoc)
 
 computePath :: FilePath -> FilePath -> Args -> Bool -> FilePath
 computePath target file args isDir =
@@ -130,11 +127,10 @@ computePath target file args isDir =
 
 processAriFile :: Handle -> FilePath -> Args -> Bool -> FilePath -> IO ()
 processAriFile h targetDir args isDir file = do
-  hPutStrLn h $ "-----------------------------------"
-  hPutStrLn h $ "Processing: " ++ file  
+  hPutStrLn h $ "processing " ++ file  
   let outPath = computePath targetDir file args isDir
   transformMessage <- transform file outPath (prsOnly args)
-  hPutDoc h (transformMessage <> hardline)
+  hPutDoc h transformMessage
 
 withLogHandle :: Maybe FilePath -> (Handle -> IO a) -> IO a
 withLogHandle Nothing     act = act stdout
@@ -149,8 +145,10 @@ opts = info (argsParser <**> helper)
 argsParser :: Parser Args
 argsParser = Args
   <$> argument str (metavar "FILE|DIR")
-  <*> optional (strOption (long "name"    <> short 'n' <> metavar "NAME"))
-  <*> optional (strOption (long "out-dir" <> short 'o' <> metavar "DIR"))
+  <*> optional (strOption (long "name"    <> short 'n' <> metavar "NAME"
+                           <> help "default: output"))
+  <*> optional (strOption (long "out-dir" <> short 'o' <> metavar "DIR"
+                           <> help "default: current directory"))
   <*> optional (strOption (long "log"     <> short 'l' <> metavar "FILE"
                            <> help "write the log to FILE instead of stdout"))
   <*> switch (long "prs-only" <> help "only transform PRSs")
