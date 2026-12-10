@@ -126,11 +126,7 @@ data CPOInfoFilter a b = CPOInfoFilter { base :: CPOInfo a b
                            , filterIn :: Acc Constraint
                            }
 
-type CPOSolutionFilter = ( SortPrecedence Integer
-                   , Status ArgOrd
-                   , Precedence Integer
-                   , Basic Bool
-                   , Acc Bool
+type CPOSolutionFilter = ( CPOSolution
                    , Basic Bool
                    , Acc Bool
                    ) 

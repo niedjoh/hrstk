@@ -1,3 +1,6 @@
 *~
 dist-newstyle/*
 batch_results.log
+roundtrip-tmp/*
+transformer-tests/Higher_Order_Rewriting/*
+*.log

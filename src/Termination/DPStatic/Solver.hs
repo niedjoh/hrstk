@@ -20,29 +20,54 @@ import Control.Monad (forM, forM_)
 import Control.Monad.State (evalState)
 import Data.Graph (SCC(..), stronglyConnComp)
 import Data.List.NonEmpty (toList)
+import Data.List (find)
+import Data.Maybe
 import Termination.AFP.Solver
 import qualified Termination.StarCPO.Type as CPO
 import Termination.StarCPO.Ordering
-import Termination.StarCPO.Solver
+import qualified Termination.StarCPO.Solver as SCPOSolver
 import qualified Termination.NCPO.Type as NCPOType
 import qualified Termination.NCPO.Ordering as NCPOOrdering
 import qualified Termination.NCPO.Solver as NCPOSolver
+import Prettyprinter
 
 
 
 data Candidate = Candidate {term :: Term, condition :: [(Head,Int)]} deriving (Ord, Eq, Show)
-data SDP = SDP {rule :: Equation, sdpCondition :: [(Head,Int)]} deriving (Eq, Show)
+data SDP = SDP {number :: Int, rule :: Equation, sdpCondition :: [(Head,Int)]} deriving (Eq, Show)
+
+instance Pretty SDP where
+  pretty SDP{number = n, rule = r, sdpCondition = c} =
+    brackets (pretty n) <+> pretty (lhs r) <+> "=>" <+> pretty (rhs r)
+      <+> prettyCond c
+    where
+      prettyCond [] = emptyDoc
+      prettyCond cs = braces (hsep (punctuate "," [ pretty h <> ":" <> pretty i | (h, i) <- cs ]))
 
 data MFlag = Minimal | Arbitrary | Computable ES deriving (Show, Eq)
 data FFlag = Formative | All deriving (Show, Eq)
 
 data DPProblem = DPProblem {dprules :: [SDP], rules :: ES, mflag :: MFlag, fflag :: FFlag} deriving (Show, Eq)
 
-data Flag = YES | NO | Maybe deriving (Show, Eq)
+data Flag = YES | NO | MAYBE deriving (Show, Eq)
 
 data ProcResult
   = No
   | Problems [DPProblem]
+
+data ProcStep
+  = DGStep      [[Int]]
+  | SubtermStep [Int] [Int] (M.Map Head Int)
+  | RTStep      [Int] [Int] NCPOType.CPOSolutionFilter
+  | LoopStep    Int
+
+data DPProof = DPProof
+  { afpSortPrec :: M.Map Id Integer
+  , allDPs      :: [SDP]
+  , steps       :: [ProcStep]
+  }
+
+data DPRes = DPRes { status :: Flag, proof :: Maybe DPProof }
 
 definedSymbols :: ES -> Set.Set Head
 definedSymbols es  = Set.fromList $ map (\eq -> hd $ lhs eq) es
@@ -109,7 +134,7 @@ addSharp :: Head -> Head
 addSharp (F (Id t)) = F (Id (t <> "#"))
 
 staticDependencyPairs :: MonadFresh m => ES -> m [SDP]
-staticDependencyPairs es = fmap concat $ forM [ e | e@Equation{isRule = b} <- es, b] $ \Equation{lhs = l, rhs = r} -> do
+staticDependencyPairs es = fmap (zipWith (\i d -> d { number = i }) [1..] . concat) $ forM [ e | e@Equation{isRule = b} <- es, b] $ \Equation{lhs = l, rhs = r} -> do
   let cs = candidates r [] minarMap definedS
   forM cs $ \Candidate{term = p, condition = c} -> do
     let lSharp = l { hd = addSharp (hd l) }
@@ -145,43 +170,53 @@ nonTrivialSCCs sdps =
 dependencyGraphProcessor :: DPProblem -> ProcResult
 dependencyGraphProcessor prob@(DPProblem{dprules = dp}) = Problems [ prob{dprules = cycle}| cycle <- nonTrivialSCCs dp]
 
-runProcessors :: ES -> SMTSolver -> [Sort] -> FunTypMap -> IO Flag
+---------------------------------------------
+runProcessors :: ES -> SMTSolver -> [Sort] -> FunTypMap -> IO DPRes
 runProcessors es s allSorts fTyM = do
   mPrec <- findSortOrdering s allSorts es
   case mPrec of
-    Nothing   -> return Maybe
+    Nothing   -> return (DPRes {status = MAYBE, proof = Nothing})
     Just prec -> do
       let sdp = runStaticDependencyPairs es
       let dpProblem =  DPProblem{dprules = sdp, rules = es, mflag = (Computable es), fflag = Formative}
       let Problems cycles = dependencyGraphProcessor dpProblem
-      if null cycles
-        then do
-          return YES
-        else processorLoop cycles s allSorts prec fTyM
+      let dgStep = DGStep (map (map number . dprules) cycles)
+      let mkProof sts = Just DPProof { afpSortPrec = prec, allDPs = sdp, steps = dgStep : sts }
+      case findTrivialLoop cycles of
+        Just d  -> return DPRes { status = NO, proof = mkProof [LoopStep d] }
+        Nothing
+          | null cycles -> return DPRes { status = YES, proof = mkProof [] }
+          | otherwise   -> do
+              (flag, sts) <- processorLoop cycles s allSorts prec fTyM []
+              return DPRes { status = flag
+                           , proof  = if flag == MAYBE then Nothing else mkProof sts }
 
-processorLoop :: [DPProblem] -> SMTSolver -> [Sort] -> M.Map Id Integer -> FunTypMap -> IO Flag
-processorLoop dpps s allSorts prec fTyM
-  | any trivialLoop dpps = return NO
-  | otherwise = do
-      computed  <- forM dpps $ \dpp -> computableSubtermProcessor s dpp allSorts prec
-      computed2 <- forM computed $ \dpp -> reductionTripleNCPOProcessorFilter dpp s allSorts fTyM (length $ dprules dpp) prec
-      let resplit = [ p { dprules = c } | p <- computed2, c <- nonTrivialSCCs (dprules p) ]
-          size ps = sum (map (length . dprules) ps)
-      if null resplit then return YES
-      else if size resplit >= size dpps then return Maybe
-      else processorLoop resplit s allSorts prec fTyM
+processorLoop :: [DPProblem] -> SMTSolver -> [Sort] -> M.Map Id Integer -> FunTypMap -> [ProcStep] -> IO (Flag, [ProcStep])
+processorLoop dpps s allSorts prec fTyM sts = do
+  results1 <- forM dpps $ \dpp -> computableSubtermProcessor s dpp allSorts prec
+  let (computed, steps) = unzip results1
+  results2 <- forM computed $ \dpp -> reductionTripleNCPOProcessorFilter dpp s allSorts fTyM (length $ dprules dpp) prec
+  let (computed2, steps2) = unzip results2
+  let resplit = [ p { dprules = c } | p <- computed2, c <- nonTrivialSCCs (dprules p) ]
+  let size ps = sum (map (length . dprules) ps)
+  let roundSteps = catMaybes (steps ++ steps2)
+  let dgStep = DGStep (map (map number . dprules) resplit)
+  if null resplit then return (YES, sts ++ roundSteps ++ [dgStep])
+  else if size resplit >= size dpps then return (MAYBE, [])
+  else processorLoop resplit s allSorts prec fTyM (sts ++ roundSteps ++ [dgStep])
 
-trivialLoop :: DPProblem -> Bool
-trivialLoop DPProblem{dprules = dps} = any (\SDP{rule = r} -> lhs r == rhs r) dps
+findTrivialLoop :: [DPProblem] -> Maybe Int
+findTrivialLoop dpps =
+  number <$> find (\SDP{rule = r} -> lhs r == rhs r) (concatMap dprules dpps)
 
 
-computableSubtermProcessor :: SMTSolver -> DPProblem -> [Sort] -> M.Map Id Integer -> IO DPProblem
+computableSubtermProcessor :: SMTSolver -> DPProblem -> [Sort] -> M.Map Id Integer -> IO (DPProblem, Maybe ProcStep)
 computableSubtermProcessor s prob@(DPProblem{dprules = dp, rules = rs}) allSorts prec = do
-  computedSDPs <- maximizeSolvedConstraints s rs (length dp) dp allSorts prec
-  return prob{dprules = computedSDPs}
+  (computedSDPs, step) <- maximizeSolvedConstraints s rs (length dp) dp allSorts prec
+  return (prob{dprules = computedSDPs}, step)
 
-maximizeSolvedConstraints :: SMTSolver -> ES -> Int -> [SDP] -> [Sort] -> M.Map Id Integer -> IO [SDP]
-maximizeSolvedConstraints _ _ 0 sdps _ _ = return sdps
+maximizeSolvedConstraints :: SMTSolver -> ES -> Int -> [SDP] -> [Sort] -> M.Map Id Integer -> IO ([SDP], Maybe ProcStep)
+maximizeSolvedConstraints _ _ 0 sdps _ _ = return (sdps, Nothing)
 maximizeSolvedConstraints solver@(Solver _ s _) rs k sdps allSorts prec = do
   (res, model) <- SMT.solveWith (SMT.solver s) $ do
     let dpRules = [r | SDP{rule = r} <- sdps]
@@ -201,10 +236,12 @@ maximizeSolvedConstraints solver@(Solver _ s _) rs k sdps allSorts prec = do
       return b
 
     SMT.assert (sum [ SMT.ite b (1 :: IntExpr) 0 | b <- flags ] SMT.>=? fromIntegral k)
-    return flags
+    return (flags, nuVars)
 
   case (res, model) of
-    (SMT.Sat, Just bs) -> return [ dp | (dp, False) <- zip sdps bs ]
+    (SMT.Sat, Just (bs, nu)) -> 
+      let proj = M.fromList [ (f, i) | ((f, i), True) <- M.toList nu ]
+      in return ([ dp | (dp, False) <- zip sdps bs ], Just (SubtermStep [i | SDP {number = i} <- sdps] [ i | (SDP {number = i}, True) <- zip sdps bs ] proj))
     _                  -> maximizeSolvedConstraints solver rs (k - 1) sdps allSorts prec
 
 
@@ -289,8 +326,8 @@ reductionTripleProcessor dpp@(DPProblem{dprules = dps}) solver@(Solver _ s _) al
                     [ (f,i) | f <- fs, i <- [0 .. arity (fTypsAll M.! f) - 1] ]
     let cpoinfo = CPO.CPOInfo { CPO.sorts = allSorts, CPO.sPrec = sortPrec, CPO.stat = st
                           , CPO.fPrec = funPrec, CPO.isBasic = basic, CPO.isAccessible = accessible }
-    mapM_ (SMT.assert . basicCond cpoinfo fs fTypsAll) allSorts
-    mapM_ SMT.assert [ accessibleCond cpoinfo f i a b
+    mapM_ (SMT.assert . SCPOSolver.basicCond cpoinfo fs fTypsAll) allSorts
+    mapM_ SMT.assert [ SCPOSolver.accessibleCond cpoinfo f i a b
                      | f <- fs, Typ as b <- [fTypsAll M.! f], (a,i) <- zip as [0..] ]
     forM_ [ r | r@Equation{isRule = True} <- rules dpp ] $ \r ->
       SMT.assert (scpoWeakWrapper cpoinfo (lhs r) (rhs r))
@@ -358,8 +395,8 @@ reductionTripleNCPOProcessor dpp@(DPProblem{dprules = dps}) solver@(Solver _ s _
 -}
 
 
-reductionTripleNCPOProcessorFilter :: DPProblem -> SMTSolver -> [Sort] -> FunTypMap -> Int -> M.Map Id Integer -> IO DPProblem
-reductionTripleNCPOProcessorFilter dpp _ _ _ 0 _ = return dpp
+reductionTripleNCPOProcessorFilter :: DPProblem -> SMTSolver -> [Sort] -> FunTypMap -> Int -> M.Map Id Integer -> IO (DPProblem, Maybe ProcStep)
+reductionTripleNCPOProcessorFilter dpp _ _ _ 0 _ = return (dpp, Nothing)
 reductionTripleNCPOProcessorFilter dpp@(DPProblem{dprules = dps}) solver@(Solver _ s _) allSorts fTyps k prec = do
   let fs = getIDs $ rules dpp ++ [ r | SDP{rule = r} <- dps ]
   let fTypsAll = markedTyps (rules dpp) fTyps
@@ -399,9 +436,13 @@ reductionTripleNCPOProcessorFilter dpp@(DPProblem{dprules = dps}) solver@(Solver
       SMT.assert $ weakC
       return b
     SMT.assert (sum [ SMT.ite b (1 :: IntExpr) 0 | b <- flags ] SMT.>=? fromIntegral k)
-    return flags
+    return (flags, ((sortPrec, st, funPrec, basic, accessible), fSet, fIn))
   case (res, model) of
-    (SMT.Sat, Just bs) -> return dpp { dprules = [ dp | (dp, False) <- zip dps bs ] }
+    (SMT.Sat, Just (bs, sol)) ->
+      return (dpp { dprules = [ dp | (dp, False) <- zip dps bs ] }
+             , Just (RTStep [ i | SDP{number = i} <- dps ]
+                            [ i | (SDP{number = i}, True) <- zip dps bs ]
+                            sol))
     _                  -> reductionTripleNCPOProcessorFilter dpp solver allSorts fTyps m prec
 
  where m = if k == 1 then 0 else (k-1)
@@ -416,3 +457,100 @@ getIthTyp (Typ as a) n = as !! (n-1)
 isSameAsSort :: Typ -> Id -> Bool
 isSameAsSort (Typ [] c) b = c == b
 isSameAsSort _ _ = False
+
+
+
+-- |Print the result of a solution attempt to a termination check using DP Framework.
+resultDoc :: DPRes -> Doc ann
+resultDoc DPRes{proof = Nothing} = emptyDoc
+resultDoc DPRes{proof = Just DPProof{afpSortPrec = afpSP, allDPs = sdps, steps = sts}} =
+  let
+    dpMap = M.fromList [ (number d, d) | d <- sdps ]
+    prettyAFPSortPrec prec =
+      hsep . punctuate " >" $ [ hsep . punctuate " ~" $ [ pretty idt | idt <- eqs ]
+                          | eqs <- SCPOSolver.sPrecToList (CPO.Prec prec) ]
+    -- prettyStatus (Stat m) = vsep $ map (\(idt,s) -> pretty idt <> ":" <+> pretty s) (M.assocs m) Needed when i use mul in the Filter version of reduction triple
+  in line <> line <>
+    "termination proof by Dependency Pair Framework" <> line <> line <>
+    "afp sort precedence:" <> line <> line <> prettyAFPSortPrec afpSP <> line <> line <>
+    -- "status:" <> line <> line <>  prettyStatus st <> line <> line <>
+    "dependency pairs: " <> line <> line <> vsep (map pretty sdps) <> line <> line <>
+    "steps: " <> line <> line <> vsep (map (stepDoc dpMap) sts) <> line <> line
+
+
+
+stepDoc :: M.Map Int SDP -> ProcStep -> Doc ann
+stepDoc _ (DGStep []) = "The dependency graph has no SCCs"
+stepDoc _ (DGStep sccs) = "Dependency graph SCCs:" <+> (hsep $ punctuate "," $ (map (\x -> encloseSep "{" "}" "," (map pretty x)) sccs))
+stepDoc mapsdp (SubtermStep sccIdx removed proj) =
+  let keys = M.keys proj
+  in
+    "Computable Subterm Criterion:" <> line <> line <>
+    "On the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
+    "Removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
+    "Used projection:" <+> (hsep $ punctuate "," $ (map (\k -> "π(" <> pretty k <> ") = " <> pretty ((proj M.! k ) + 1)) keys)) <> line <> line <>
+    "Proof:" <> line <> vsep (map (subtermCriterionDoc mapsdp removed proj) sccIdx) <> line <> line
+stepDoc mapsdp (RTStep sccIdx removed sol) =
+  let ((_sortPrec, _st, NCPOType.Prec funPrec, _basic, _acc), NCPOType.Basic fSetMap, NCPOType.Acc fInMap) = sol
+      fSetKeys = M.keys fSetMap
+  in
+    "Reduction Triple:" <> line <> line <>
+    "On the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
+    "Removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
+    "Precedence:" <+> precedenceListDoc (NCPOSolver.sPrecToList (NCPOType.Prec funPrec)) <> line <> line <>
+    "Filter:" <+> (hsep $ punctuate "," $ (map (filterDoc fSetMap fInMap) fSetKeys)) <> line <> line <>
+    "Proof:" <> line <> vsep (map (reductionTripleDoc mapsdp removed fSetMap fInMap) sccIdx)
+stepDoc _ (LoopStep i) = "Trivial loop:" <+> braces (pretty i)
+
+
+filterDoc :: M.Map Id Bool -> M.Map (Id, Int) Bool -> Id -> Doc ann
+filterDoc fSet fIn f
+ | fSet M.! f = "π(" <> pretty f <> ") = " <> encloseSep "[" "]" "," (map pretty $ positions f fIn)
+ | otherwise = "π(" <> pretty f <> ") = " <> pretty (head $ positions f fIn)
+
+positions :: Id -> M.Map (Id, Int) Bool -> [Int]
+positions x fIn = [i | ((g, i), True) <- M.toList fIn, g == x]
+
+
+precedenceListDoc :: [[Id]] -> Doc ann
+precedenceListDoc [] = emptyDoc
+precedenceListDoc (xs:[]) = precedenceDoc xs
+precedenceListDoc (xs:ys) = precedenceDoc xs <+> ">" <+> precedenceListDoc ys
+
+precedenceDoc :: [Id] -> Doc ann
+precedenceDoc [] = emptyDoc
+precedenceDoc (z:[]) = pretty z
+precedenceDoc (z:zs) = pretty z <+> "~" <+> precedenceDoc zs
+
+subtermCriterionDoc :: M.Map Int SDP -> [Int] -> M.Map Head Int -> Int -> Doc ann
+subtermCriterionDoc mapsdp removedIdx proj i = braces (pretty i) <+> pretty projectedLhs <+> sign <+> pretty projectedRhs
+ where currentRule = rule $ mapsdp M.! i
+       currentLhs = lhs currentRule
+       currentRhs = rhs currentRule
+       projectedLhs = projectTerm currentLhs proj
+       projectedRhs = projectTerm currentRhs proj
+       sign = if i `elem` removedIdx then "⊳" else "="
+
+
+reductionTripleDoc :: M.Map Int SDP -> [Int] -> M.Map Id Bool -> M.Map (Id, Int) Bool -> Int -> Doc ann
+reductionTripleDoc mapsdp removedIdx fSet fIn i = braces (pretty i) <+> pretty filteredLhs <+> sign <+> pretty filteredRhs
+ where currentRule = rule $ mapsdp M.! i
+       currentLhs = lhs currentRule
+       currentRhs = rhs currentRule
+       filteredLhs = filterTerm fSet fIn currentLhs
+       filteredRhs = filterTerm fSet fIn currentRhs
+       sign = if i `elem` removedIdx then ">" else ">="
+
+
+projectTerm :: Term -> M.Map Head Int -> Term
+projectTerm (Term{hd = h, sp = s}) proj = s !! (proj M.! h)
+
+filterTerm :: M.Map Id Bool -> M.Map (Id, Int) Bool -> Term -> Term
+filterTerm fSet fIn t@(Term { hd = F h, sp = s })
+  | M.findWithDefault True h fSet =
+      t { sp = [ filterTerm fSet fIn a | (a, i) <- zip s [1 ..], i `elem` positions h fIn ] }
+  | otherwise =
+      let arg = filterTerm fSet fIn (s !! (head (positions h fIn) - 1))
+      in arg { nlams = nlams t + nlams arg }
+filterTerm fSet fIn t = t { sp = map (filterTerm fSet fIn) (sp t) }
+ 

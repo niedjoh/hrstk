@@ -156,38 +156,17 @@ termination :: Maybe TermMethod -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTyp
 termination mtm s v d bts fTyM hrs = let
   termFun = case mtm of
     Just tm -> checkTermination tm
-    Nothing -> terminationStrategy [NCPO,Poly]
+    Nothing -> terminationStrategy [DP,NCPO,Poly]
   in do
-    iob <- (checkAFP s bts hrs)
-    if iob
+    res  <- termFun s d bts fTyM hrs
+    if terminationStatus res
       then do
-        processorBool <- runProcessors hrs s bts fTyM
-        case processorBool of
-          YES -> putStrLn "YES"
-          NO -> putStrLn "NO"
-          _ -> do
-            res  <- termFun s d bts fTyM hrs
-            if terminationStatus res
-              then do
-                putStrLn "YES"
-                when v . printES "input HRS:" $ hrs
-              else do
-                putStrLn "MAYBE"
-                when v . printES "input HRS:" $ hrs
-            putStrLn $ "\n\nIs AFP: " ++ show iob
-            when v . putDoc $ terminationResultDoc res
-
+        putStrLn "YES"
+        when v . printES "input HRS:" $ hrs
       else do
-        res  <- termFun s d bts fTyM hrs
-        if terminationStatus res
-          then do
-            putStrLn "YES"
-            when v . printES "input HRS:" $ hrs
-          else do
-            putStrLn "MAYBE"
-            when v . printES "input HRS:" $ hrs
-        putStrLn $ "\n\nIs AFP: " ++ show iob
-        when v . putDoc $ terminationResultDoc res
+        putStrLn "MAYBE"
+        when v . printES "input HRS:" $ hrs
+    when v . putDoc $ terminationResultDoc res
 
 confluence :: Maybe ConfMethod -> Int -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTypMap -> ES -> IO ()
 confluence mcm n s v d bts fTyM dprs = case evalState (runMaybeT $ CP.criticalPairs dprs dprs) n of
