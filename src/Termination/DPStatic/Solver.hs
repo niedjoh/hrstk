@@ -62,6 +62,7 @@ data ProcStep
 data DPProof = DPProof
   { afpSortPrec :: M.Map Id Integer
   , allDPs      :: [SDP]
+  , allRules    :: ES
   , steps       :: [ProcStep]
   }
 
@@ -179,7 +180,7 @@ runProcessors es s allSorts fTyM = do
       let dpProblem =  DPProblem{dprules = sdp, rules = es, mflag = (Computable es), fflag = Formative}
       let Problems cycles = dependencyGraphProcessor dpProblem
       let dgStep = DGStep (map (map number . dprules) cycles)
-      let mkProof sts = Just DPProof { afpSortPrec = prec, allDPs = sdp, steps = dgStep : sts }
+      let mkProof sts = Just DPProof { afpSortPrec = prec, allDPs = sdp, allRules = es, steps = dgStep : sts }
       case findTrivialLoop cycles of
         Just d  -> return DPRes { status = Just False, proof = mkProof [LoopStep d] }
         Nothing
@@ -461,7 +462,7 @@ isSameAsSort _ _ = False
 -- |Print the result of a solution attempt to a termination check using DP Framework.
 resultDoc :: DPRes -> Doc ann
 resultDoc DPRes{proof = Nothing} = emptyDoc
-resultDoc DPRes{proof = Just DPProof{afpSortPrec = afpSP, allDPs = sdps, steps = sts}} =
+resultDoc DPRes{proof = Just DPProof{afpSortPrec = afpSP, allDPs = sdps, allRules = rs, steps = sts}} =
   let
     dpMap = M.fromList [ (number d, d) | d <- sdps ]
     prettyAFPSortPrec prec =
@@ -469,41 +470,43 @@ resultDoc DPRes{proof = Just DPProof{afpSortPrec = afpSP, allDPs = sdps, steps =
                           | eqs <- SCPOSolver.sPrecToList (CPO.Prec prec) ]
     -- prettyStatus (Stat m) = vsep $ map (\(idt,s) -> pretty idt <> ":" <+> pretty s) (M.assocs m) Needed when i use mul in the Filter version of reduction triple
   in line <> line <>
-    "termination proof by Dependency Pair Framework" <> line <> line <>
-    "afp sort precedence:" <> line <> line <> prettyAFPSortPrec afpSP <> line <> line <>
+    "termination proof by dependency pair framework" <> line <> line <>
+    "AFP sort precedence:" <> line <> line <> prettyAFPSortPrec afpSP <> line <> line <>
     -- "status:" <> line <> line <>  prettyStatus st <> line <> line <>
     "dependency pairs: " <> line <> line <> vsep (map pretty sdps) <> line <> line <>
-    "steps: " <> line <> line <> vsep (map (stepDoc dpMap) sts) <> line <> line
+    "steps: " <> line <> line <> vsep (map (stepDoc dpMap rs) sts) <> line <> line
 
 
 
-stepDoc :: M.Map Int SDP -> ProcStep -> Doc ann
-stepDoc _ (DGStep []) = "The dependency graph has no SCCs"
-stepDoc _ (DGStep sccs) = "Dependency graph SCCs:" <+> (hsep $ punctuate "," $ (map (\x -> encloseSep "{" "}" "," (map pretty x)) sccs))
-stepDoc mapsdp (SubtermStep sccIdx removed proj) =
+stepDoc :: M.Map Int SDP -> ES -> ProcStep -> Doc ann
+stepDoc _ _ (DGStep []) = "the dependency graph has no SCCs"
+stepDoc _ _ (DGStep sccs) = "dependency graph SCCs:" <+> (hsep $ punctuate "," $ (map (\x -> encloseSep "{" "}" "," (map pretty x)) sccs))
+stepDoc mapsdp _ (SubtermStep sccIdx removed proj) =
   let keys = M.keys proj
   in
-    "Computable Subterm Criterion:" <> line <> line <>
-    "On the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
-    "Removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
-    "Used projection:" <+> (hsep $ punctuate "," $ (map (\k -> "π(" <> pretty k <> ") = " <> pretty ((proj M.! k ) + 1)) keys)) <> line <> line <>
-    "Proof:" <> line <> vsep (map (subtermCriterionDoc mapsdp removed proj) sccIdx) <> line <> line
-stepDoc mapsdp (RTStep sccIdx removed sol) =
+    "computable subterm criterion:" <> line <> line <>
+    "on the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
+    "removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
+    "used projection:" <+> (hsep $ punctuate "," $ (map (\k -> "π(" <> pretty k <> ") = " <> pretty ((proj M.! k ) + 1)) keys)) <> line <> line <>
+    "proof:" <> line <> vsep (map (subtermCriterionDoc mapsdp removed proj) sccIdx) <> line <> line
+stepDoc mapsdp rs (RTStep sccIdx removed sol) =
   let ((_sortPrec, _st, NCPOType.Prec funPrec, _basic, _acc), NCPOType.Basic fSetMap, NCPOType.Acc fInMap) = sol
       fSetKeys = M.keys fSetMap
   in
-    "Reduction Triple:" <> line <> line <>
-    "On the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
-    "Removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
-    "Precedence:" <+> precedenceListDoc (NCPOSolver.sPrecToList (NCPOType.Prec funPrec)) <> line <> line <>
-    "Filter:" <+> (hsep $ punctuate "," $ (map (filterDoc fSetMap fInMap) fSetKeys)) <> line <> line <>
-    "Proof:" <> line <> vsep (map (reductionTripleDoc mapsdp removed fSetMap fInMap) sccIdx)
-stepDoc _ (LoopStep i) = "Trivial loop:" <+> braces (pretty i)
+    "reduction triple:" <> line <> line <>
+    "on the following SCC:" <+> (encloseSep "{" "}" "," (map pretty sccIdx)) <> line <> line <>
+    "removed DPs:" <+> (encloseSep "{" "}" "," (map pretty removed)) <> line <> line <>
+    "precedence:" <+> precedenceListDoc (NCPOSolver.sPrecToList (NCPOType.Prec funPrec)) <> line <> line <>
+    "filter:" <+> (hsep $ punctuate "," $ (map (filterDoc fSetMap fInMap) fSetKeys)) <> line <> line <>
+    "proof:" <> line <> vsep (map (reductionTripleDoc mapsdp removed fSetMap fInMap) sccIdx) <> line <> line <>
+    "rules (weakly oriented):" <> line <>
+    indent 2 (vsep (map (ruleLine fSetMap fInMap) [ r | r@Equation{isRule = True} <- rs ])) <> line <> line
+stepDoc _ _ (LoopStep i) = "Trivial loop:" <+> braces (pretty i)
 
 
 filterDoc :: M.Map Id Bool -> M.Map (Id, Int) Bool -> Id -> Doc ann
 filterDoc fSet fIn f
- | fSet M.! f = "π(" <> pretty f <> ") = " <> encloseSep "[" "]" "," (map pretty $ positions f fIn)
+ | fSet M.! f = "π(" <> pretty f <> ") =" <+> brackets (hcat (punctuate "," (map pretty (positions f fIn))))
  | otherwise = "π(" <> pretty f <> ") = " <> pretty (head $ positions f fIn)
 
 positions :: Id -> M.Map (Id, Int) Bool -> [Int]
@@ -551,4 +554,8 @@ filterTerm fSet fIn t@(Term { hd = F h, sp = s })
       let arg = filterTerm fSet fIn (s !! (head (positions h fIn) - 1))
       in arg { nlams = nlams t + nlams arg }
 filterTerm fSet fIn t = t { sp = map (filterTerm fSet fIn) (sp t) }
- 
+
+
+ruleLine :: M.Map Id Bool -> M.Map (Id, Int) Bool -> Equation -> Doc ann
+ruleLine fSet fIn r =
+  pretty (filterTerm fSet fIn (lhs r)) <+> "≥" <+> pretty (filterTerm fSet fIn (rhs r))

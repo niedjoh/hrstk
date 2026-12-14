@@ -158,16 +158,19 @@ termination mtm s v d bts fTyM hrs = let
     Just tm -> checkTermination tm
     Nothing -> terminationStrategy [DP]--[DP,NCPO,Poly]
   in do
+    isAFP <- checkAFP s bts hrs
     res  <- termFun s d bts fTyM hrs
     case answer res of
       Just True -> putStrLn "YES"
       Just False -> putStrLn "NO"
       Nothing -> putStrLn "MAYBE"
-    when v . printES "input HRS:" $ hrs
-    when v . putDoc $ terminationResultDoc res
+    when v $ do
+      putStrLn ("AFP: " ++ show isAFP)
+      printES "input HRS:" $ hrs
+      putDoc $ terminationResultDoc res
 
 answer :: SomeTermRes -> Maybe Bool
-answer (MkSomeTermRes SDP r) = DP.status r          -- already Maybe Bool
+answer (MkSomeTermRes SDP r) = DP.status r
 answer r = if terminationStatus r then Just True else Nothing
 
 confluence :: Maybe ConfMethod -> Int -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTypMap -> ES -> IO ()
