@@ -106,10 +106,13 @@ spec_Example62 = describe "Example 62 (map, subterm criterion)" $ do
   it "subterm criterion removes that DP" $ do
     Just prec <- findSortOrdering z3 sorts hrs
     case dependencyGraphProcessor initial of
-      Problems [p] -> do
-        p' <- computableSubtermProcessor z3 p sorts prec
-        dprules p' `shouldBe` []
-      _ -> expectationFailure "expected exactly one sub-problem"
+        Problems [p] -> do
+            (p', step) <- computableSubtermProcessor z3 p sorts prec
+            dprules p' `shouldBe` []
+            case step of
+                Just (SubtermStep _ removed _) -> removed `shouldBe` map number (dprules p)
+                _ -> expectationFailure "expected a SubtermStep"
+        _ -> expectationFailure "expected exactly one sub-problem"
 
 
 
