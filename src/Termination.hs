@@ -43,7 +43,7 @@ terminationStatus :: SomeTermRes -> Bool
 terminationStatus (MkSomeTermRes SNCPO res) = NCPO.status res
 terminationStatus (MkSomeTermRes SPoly res) = Poly.status res
 terminationStatus (MkSomeTermRes SStarCPO res) = StarCPO.status res
-terminationStatus (MkSomeTermRes SDP res) = DPair.status res == DPair.YES
+terminationStatus (MkSomeTermRes SDP res) = if DPair.status res == Nothing then False else True
 
 checkTermination :: TermMethod -> SMTSolver -> Bool -> [Sort] -> FunTypMap -> ES -> IO SomeTermRes
 checkTermination NCPO s d bts fTyM hrs = MkSomeTermRes SNCPO <$> NCPO.checkTermination s d bts fTyM hrs

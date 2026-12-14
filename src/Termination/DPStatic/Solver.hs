@@ -49,8 +49,6 @@ data FFlag = Formative | All deriving (Show, Eq)
 
 data DPProblem = DPProblem {dprules :: [SDP], rules :: ES, mflag :: MFlag, fflag :: FFlag} deriving (Show, Eq)
 
-data Flag = YES | NO | MAYBE deriving (Show, Eq)
-
 data ProcResult
   = No
   | Problems [DPProblem]
@@ -67,7 +65,7 @@ data DPProof = DPProof
   , steps       :: [ProcStep]
   }
 
-data DPRes = DPRes { status :: Flag, proof :: Maybe DPProof }
+data DPRes = DPRes { status :: Maybe Bool, proof :: Maybe DPProof }
 
 definedSymbols :: ES -> Set.Set Head
 definedSymbols es  = Set.fromList $ map (\eq -> hd $ lhs eq) es
@@ -175,7 +173,7 @@ runProcessors :: ES -> SMTSolver -> [Sort] -> FunTypMap -> IO DPRes
 runProcessors es s allSorts fTyM = do
   mPrec <- findSortOrdering s allSorts es
   case mPrec of
-    Nothing   -> return (DPRes {status = MAYBE, proof = Nothing})
+    Nothing   -> return (DPRes {status = Nothing, proof = Nothing})
     Just prec -> do
       let sdp = runStaticDependencyPairs es
       let dpProblem =  DPProblem{dprules = sdp, rules = es, mflag = (Computable es), fflag = Formative}
@@ -183,15 +181,15 @@ runProcessors es s allSorts fTyM = do
       let dgStep = DGStep (map (map number . dprules) cycles)
       let mkProof sts = Just DPProof { afpSortPrec = prec, allDPs = sdp, steps = dgStep : sts }
       case findTrivialLoop cycles of
-        Just d  -> return DPRes { status = NO, proof = mkProof [LoopStep d] }
+        Just d  -> return DPRes { status = Just False, proof = mkProof [LoopStep d] }
         Nothing
-          | null cycles -> return DPRes { status = YES, proof = mkProof [] }
+          | null cycles -> return DPRes { status = Just True, proof = mkProof [] }
           | otherwise   -> do
               (flag, sts) <- processorLoop cycles s allSorts prec fTyM []
               return DPRes { status = flag
-                           , proof  = if flag == MAYBE then Nothing else mkProof sts }
+                           , proof  = if flag == Nothing then Nothing else mkProof sts }
 
-processorLoop :: [DPProblem] -> SMTSolver -> [Sort] -> M.Map Id Integer -> FunTypMap -> [ProcStep] -> IO (Flag, [ProcStep])
+processorLoop :: [DPProblem] -> SMTSolver -> [Sort] -> M.Map Id Integer -> FunTypMap -> [ProcStep] -> IO (Maybe Bool, [ProcStep])
 processorLoop dpps s allSorts prec fTyM sts = do
   results1 <- forM dpps $ \dpp -> computableSubtermProcessor s dpp allSorts prec
   let (computed, steps) = unzip results1
@@ -201,8 +199,8 @@ processorLoop dpps s allSorts prec fTyM sts = do
   let size ps = sum (map (length . dprules) ps)
   let roundSteps = catMaybes (steps ++ steps2)
   let dgStep = DGStep (map (map number . dprules) resplit)
-  if null resplit then return (YES, sts ++ roundSteps ++ [dgStep])
-  else if size resplit >= size dpps then return (MAYBE, [])
+  if null resplit then return (Just True, sts ++ roundSteps ++ [dgStep])
+  else if size resplit >= size dpps then return (Nothing, [])
   else processorLoop resplit s allSorts prec fTyM (sts ++ roundSteps ++ [dgStep])
 
 findTrivialLoop :: [DPProblem] -> Maybe Int

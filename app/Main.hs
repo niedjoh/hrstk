@@ -54,7 +54,7 @@ import Confluence
 import qualified TPTP
 import qualified ARI
 import Termination.AFP.Solver
-import Termination.DPStatic.Solver(runProcessors, Flag(..))
+import qualified Termination.DPStatic.Solver as DP
 
 data InputFormat = ARI | TPTP
 
@@ -156,17 +156,19 @@ termination :: Maybe TermMethod -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTyp
 termination mtm s v d bts fTyM hrs = let
   termFun = case mtm of
     Just tm -> checkTermination tm
-    Nothing -> terminationStrategy [DP,NCPO,Poly]
+    Nothing -> terminationStrategy [DP]--[DP,NCPO,Poly]
   in do
     res  <- termFun s d bts fTyM hrs
-    if terminationStatus res
-      then do
-        putStrLn "YES"
-        when v . printES "input HRS:" $ hrs
-      else do
-        putStrLn "MAYBE"
-        when v . printES "input HRS:" $ hrs
+    case answer res of
+      Just True -> putStrLn "YES"
+      Just False -> putStrLn "NO"
+      Nothing -> putStrLn "MAYBE"
+    when v . printES "input HRS:" $ hrs
     when v . putDoc $ terminationResultDoc res
+
+answer :: SomeTermRes -> Maybe Bool
+answer (MkSomeTermRes SDP r) = DP.status r          -- already Maybe Bool
+answer r = if terminationStatus r then Just True else Nothing
 
 confluence :: Maybe ConfMethod -> Int -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTypMap -> ES -> IO ()
 confluence mcm n s v d bts fTyM dprs = case evalState (runMaybeT $ CP.criticalPairs dprs dprs) n of
