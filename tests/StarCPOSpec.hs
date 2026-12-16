@@ -45,8 +45,18 @@ spec_pullDown =
                                                   ]
                              , mkTerm Var.x Typ.a []
                              ]
+        u2 = mkTerm Var.x Typ.aaa [ mkTerm DB.zero Typ.a [] ]
+        s2 a = mkTerm Fun.g a [ mkTerm Var.x Typ.aa [ mkTerm DB.zero Typ.a [] ]
+                              , mkTerm Fun.h Typ.b [ mkTerm Var.y Typ.a []
+                                                   , mkTerm Var.z Typ.b []
+                                                   ]
+                              , mkTerm DB.zero Typ.a []
+                              ]
+        t2 = mkTerm Var.x Typ.aa [ s2 Typ.a ]
     it "computes an example correctly" $
       pullDown u1 (s1 b1) `shouldBe` t1
+    it "can handle recursive case in map example" $
+      pullDown u2 (s2 Typ.ab) `shouldBe` t2
 
 spec_extend :: Spec
 spec_extend =
@@ -61,8 +71,21 @@ spec_extend =
                              , mkTerm DB.one Typ.a []
                              , mkTerm DB.one Typ.aa [ mkTerm DB.zero Typ.a [] ]
                              ]
+        s2 = mkTerm Fun.g Typ.b [ mkTerm Var.x Typ.aa [ mkTerm DB.zero Typ.a [] ]
+                                , mkTerm Fun.h Typ.b [ mkTerm Var.y Typ.a []
+                                                     , mkTerm Var.z Typ.b []
+                                                     ]
+                                ]
+        t2 = mkTerm Fun.g Typ.ab [ mkTerm Var.x Typ.aa [ mkTerm DB.zero Typ.a [] ]
+                                 , mkTerm Fun.h Typ.b [ mkTerm Var.y Typ.a []
+                                                      , mkTerm Var.z Typ.b []
+                                                      ]
+                                 , mkTerm DB.zero Typ.a []
+                                 ]
     it "computes an example correctly" $
       extend s1 b1 `shouldBe` t1
+    it "can do recursive case in map example" $
+      extend s2 Typ.ab `shouldBe` t2
 
 scpoSpecs :: Spec
 scpoSpecs = describe "Termination.StarCPO.Ordering" $ do

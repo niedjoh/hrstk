@@ -10,7 +10,7 @@ import Control.Monad.Reader (Reader,runReader,asks)
 import Data.List (permutations,delete)
 import Language.Hasmtlib (Equatable(..),Orderable(..),Boolean(..),and,or,true,false,bool)
 
-import Utils.Type (Accessor(..))
+import Utils.Type (Accessor(..),Id(..))
 import Utils.SMT (Constraint,(<&&>),(<&&),(<||>))
 import Typ.Type (Typ(..))
 import Typ.Ops (arity,returnTyp,returnSort,argTyps,applyTyps)
@@ -19,7 +19,10 @@ import Term.Ops (hdToTerm,shiftDB,addLams)
 import Subst.Ops (applyAbsToTerms)
 import Termination.StarCPO.Type (CPOInfo(..),IsStatus(..))
 
-type StatComp a b = [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
+-- |call stack for select; needed to avoid infinite recursion
+type SelectCallStack = [(Id,[Term],Term)]
+
+type StatComp a b = SelectCallStack -> [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
 
 -- |Remove leading abstractions from term
 removeAbs :: Term -> Term
@@ -53,67 +56,72 @@ extend s a = case applyTyps a (argTyps (typ s)) of
 
 -- |A wrapper for StarCPO
 scpoWrapper :: (Orderable a, IsStatus b, Equatable b) => CPOInfo a b -> Term -> Term -> Constraint
-scpoWrapper cpoinfo s t = runReader (scpo s t) cpoinfo
+scpoWrapper cpoinfo s t = runReader (scpo [] s t) cpoinfo
 
 scpoWeakWrapper :: (Orderable a, IsStatus b, Equatable b) => CPOInfo a b -> Term -> Term -> Constraint
-scpoWeakWrapper cpoinfo s t = runReader (scpoWeak s t) cpoinfo
+scpoWeakWrapper cpoinfo s t = runReader (scpoWeak [] s t) cpoinfo
 
 -- |Implementation of StarCPO
-scpo :: (Orderable a, IsStatus b, Equatable b) => Term -> Term -> Reader (CPOInfo a b) Constraint
-scpo s@(Term {hd = F f}) t = scpoWeak s{hd = FStar f (length (sp s))} t
-scpo _ _ = pure false
+scpo :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> Term -> Term -> Reader (CPOInfo a b) Constraint
+scpo cs s@(Term {hd = F f}) t = scpoWeak cs s{hd = FStar f (length (sp s))} t
+scpo _ _ _ = pure false
 
-scpoWeak :: (Orderable a, IsStatus b, Equatable b) => Term -> Term -> Reader (CPOInfo a b) Constraint
-scpoWeak s@(Term {typ = Typ as a}) t@(Term {typ = Typ bs b})
-  | as /= bs  = pure false
-  | s == t    = pure true
+scpoWeak :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> Term -> Term -> Reader (CPOInfo a b) Constraint
+scpoWeak cs s@(Term {typ = Typ as a}) t@(Term {typ = Typ bs b})
+  | s == t          = pure true
+  | FStar f n <- hd s, (f,take n (sp s),t) `elem` cs = pure false -- infinite loop caused by <Select>
+  | as /= bs        = pure false
   | otherwise = do
     sortPrec <- asks sPrec
     funPrec <- asks fPrec
     st <- asks stat
     sortPrec ! a >=? sortPrec ! b <&&  case hd s of
-      F f -> scpoWeak s{hd = FStar f (length (sp s))} t <||> case hd t of -- <Put>
-          F g -> (funPrec ! f === funPrec ! g && st ! f === st ! g) <&& mulLex scpoGMulWeak scpoGLexWeak (st ! f) sps' spt' -- <Fun>
-          _ -> pure false
-      FStar f n -> (or <$> traverse (\u -> scpoWeak (absSubt $ pullDown u s) t) (sp s)) <||> case hd t of -- <Select>
-        F g -> (funPrec ! f >? funPrec ! g <&& (and <$> traverse (\u -> scpoWeak (extend s (typ u)) u) spt')) <||> -- <Copy>
-               ((funPrec ! f === funPrec ! g && st ! f === st ! g) <&& -- <Stat>
-                (and <$> traverse (\u -> (scpoWeak (extend s (typ u)) u)) spt') <&&> 
-                mulLex scpoGMul scpoGLex (st ! f) (take n sps') spt') 
+      F f -> scpoWeak cs s{hd = FStar f (length (sp s))} t <||> case hd t of -- <Put>
+        F g -> (funPrec ! f === funPrec ! g && st ! f === st ! g) <&& mulLex scpoGMulWeak scpoGLexWeak (st ! f) cs sps' spt' -- <Fun>
         _ -> pure false
-      _ -> bool (hd s == hd t) <&& (and <$> zipWithM scpoWeak sps' spt') -- <Var>
+      FStar f n -> (or <$> traverse (\u -> scpoWeak ((f,take n (sp s),t) : cs) (pullDown u s) t) (sp s)) <||> case hd t of -- <Select>
+        F g -> (funPrec ! f >? funPrec ! g <&& and <$> traverse (\u -> scpoWeak cs (extend s (typ u)) u) spt') <||> -- <Copy>
+               (funPrec ! f === funPrec ! g && st ! f === st ! g) <&& -- <Stat>
+                (and <$> traverse (\u -> (scpoWeak cs (extend s (typ u)) u)) spt') <&&> 
+                mulLex scpoGMul scpoGLex (st ! f) cs (take n sps') spt' 
+        _ -> pure false
+      _ -> bool (hd s == hd t) <&& and <$> zipWithM (scpoWeak cs) sps' spt' -- <Var>
   where
     sps' = (map absSubt (sp s))
     spt' = (map absSubt (sp t))
     absSubt = addLams as
-
-mulLex :: (Orderable a, IsStatus b, Equatable b) => StatComp a b -> StatComp a b -> b -> [Term] -> [Term] ->
+ 
+mulLex :: (Orderable a, IsStatus b, Equatable b) => StatComp a b -> StatComp a b -> b -> SelectCallStack -> [Term] -> [Term] ->
            Reader (CPOInfo a b) Constraint
-mulLex mulComp lexComp status ss ts = (isMul status <&& mulComp ss ts) <||> (isLex status <&& lexComp ss ts)
+mulLex mulComp lexComp status cs ss ts = (isMul status <&& mulComp cs ss ts) <||> (isLex status <&& lexComp cs ss ts)
 
-scpoGLex :: (Orderable a, IsStatus b, Equatable b) => [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
-scpoGLex ss ts
-  | length ss > length ts = and <$> zipWithM scpoWeak ss ts
+-- TODO allow permutations as in Schneider-Kamp et al., FroCos '07
+
+scpoGLex :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
+scpoGLex cs ss ts
+  | length ss > length ts = and <$> zipWithM (scpoWeak cs) ss ts
   | otherwise             = go ss ts
   where
     go [] _ = pure false
     go _ [] = error "impossible case"
-    go (si:ssr) (ti:ttr) = scpo si ti <||> (scpoWeak si ti <&&> go ssr ttr)
+    go (si:ssr) (ti:ttr) = scpo cs si ti <||> (scpoWeak cs si ti <&&> go ssr ttr)
 
-scpoGLexWeak :: (Orderable a, IsStatus b, Equatable b) => [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
-scpoGLexWeak ss ts
-  | length ss == length ts = and <$> zipWithM scpoWeak ss ts
+scpoGLexWeak :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
+scpoGLexWeak cs ss ts
+  | length ss == length ts = and <$> zipWithM (scpoWeak cs) ss ts
   | otherwise              = pure false
 
-scpoGMul :: (Orderable a, IsStatus b, Equatable b) => [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
-scpoGMul ss ts = go ts ss [] where
-  go (u:us) as bs = (or <$> traverse (\b -> scpo b u <&&> go us as bs) bs) <||>
-                    (or <$> traverse (\a -> scpo a u <&&> go us (delete a as) (a:bs)) as) <||>
-                    (or <$> traverse (\a -> scpoWeak a u <&&> go us (delete a as) bs) as)
+-- TODO efficient encoding from Schneider-Kamp et al., FroCos '07
+
+scpoGMul :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
+scpoGMul cs ss ts = go ts ss [] where
+  go (u:us) as bs = (or <$> traverse (\b -> scpo cs b u <&&> go us as bs) bs) <||>
+                    (or <$> traverse (\a -> scpo cs a u <&&> go us (delete a as) (a:bs)) as) <||>
+                    (or <$> traverse (\a -> scpoWeak cs a u <&&> go us (delete a as) bs) as)
   go [] _ [] = pure false
   go [] _ _ = pure true
 
-scpoGMulWeak :: (Orderable a, IsStatus b, Equatable b) => [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
-scpoGMulWeak ss ts
-  | length ss == length ts = or <$> traverse (\ss' -> and <$> zipWithM scpoWeak ss' ts) (permutations ss)
+scpoGMulWeak :: (Orderable a, IsStatus b, Equatable b) => SelectCallStack -> [Term] -> [Term] -> Reader (CPOInfo a b) Constraint
+scpoGMulWeak cs ss ts
+  | length ss == length ts = or <$> traverse (\ss' -> and <$> zipWithM (scpoWeak cs) ss' ts) (permutations ss)
   | otherwise              = pure false
