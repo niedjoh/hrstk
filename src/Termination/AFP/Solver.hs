@@ -13,12 +13,12 @@ import Typ.Ops
 import Term.Ops
 import Typ.Type
 import Term.Type
-import Utils.SMT (SMTSolver(Solver),z3,cvc5,yices, Constraint, IntExpr, smtVarMap)
+import Utils.SMT (SMTSolver(Solver), Constraint, IntExpr, smtVarMap)
 import Equation.Type
 import Equation.Ops
 
 data AFPInfo = AFPInfo
-  { sPrec :: M.Map Id IntExpr -- Maps each Sort (Id) to an SMT integer weight
+  { sPrec :: M.Map Id IntExpr
   }
 
 geSort :: AFPInfo -> Id -> Id -> Constraint

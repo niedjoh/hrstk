@@ -55,6 +55,7 @@ import qualified TPTP
 import qualified ARI
 import Termination.AFP.Solver
 import qualified Termination.DPStatic.Solver as DP
+import Prettyprinter
 
 data InputFormat = ARI | TPTP
 
@@ -165,9 +166,9 @@ termination mtm s v d bts fTyM hrs = let
       Just False -> putStrLn "NO"
       Nothing -> putStrLn "MAYBE"
     when v $ do
-      putStrLn ("AFP: " ++ show isAFP)
-      printES "input HRS:" $ hrs
-      putDoc $ terminationResultDoc res
+      putDoc (line <> "AFP:" <+> pretty isAFP <> line <> line)
+      putDoc ("input HRS:" <> line <> line <> indent 2 (vsep $ map pretty hrs) <> line)
+      putDoc (terminationResultDoc res)
 
 answer :: SomeTermRes -> Maybe Bool
 answer (MkSomeTermRes SDP r) = DP.status r
