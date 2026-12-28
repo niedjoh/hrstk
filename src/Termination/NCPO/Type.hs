@@ -118,7 +118,7 @@ type CPOSolution = ( SortPrecedence Integer
 
 
 
---------
+
 
 
 data CPOInfoFilter a b = CPOInfoFilter { base :: CPOInfo a b

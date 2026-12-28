@@ -157,7 +157,7 @@ termination :: Maybe TermMethod -> SMTSolver -> Bool -> Bool -> [Sort] -> FunTyp
 termination mtm s v d bts fTyM hrs = let
   termFun = case mtm of
     Just tm -> checkTermination tm
-    Nothing -> terminationStrategy [DP]--[DP,NCPO,Poly]
+    Nothing -> terminationStrategy [DP,NCPO,Poly]
   in do
     isAFP <- checkAFP s bts hrs
     res  <- termFun s d bts fTyM hrs
